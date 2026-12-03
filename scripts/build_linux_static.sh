@@ -174,7 +174,7 @@ make -C /tmp/pkg2zip_src -j"$(nproc)" CC="gcc -static"
 strip /tmp/pkg2zip_src/pkg2zip
 verify_static_elf /tmp/pkg2zip_src/pkg2zip
 /tmp/pkg2zip_src/pkg2zip >/dev/null 2>&1 || true
-package_single_binary "pkg2zip" /tmp/pkg2zip_src/pkg2zip "pkg2zip" "$P2Z_REF" "/tmp/pkg2zip_src/UNLICENSE"
+package_single_binary "pkg2zip" /tmp/pkg2zip_src/pkg2zip "pkg2zip" "$P2Z_REF" "/tmp/pkg2zip_src/LICENSE"
 
 # ------------------------------------------------------------------------------
 # 4. xdelta3 (static C + static liblzma)
@@ -196,7 +196,8 @@ XD_BUILD_DIR=/tmp/xdelta_src
         autoreconf -fi
     fi
     ./configure --disable-shared CFLAGS="-O2" LDFLAGS="-static"
-    make -j"$(nproc)" xdelta3 LDFLAGS="-static"
+    # xdelta3 uses LT_INIT (GNU libtool), which strips `-static` unless `-all-static` is passed
+    make -j"$(nproc)" xdelta3 LDFLAGS="-all-static"
 )
 strip "${XD_BUILD_DIR}/xdelta3"
 verify_static_elf "${XD_BUILD_DIR}/xdelta3"

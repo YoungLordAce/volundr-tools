@@ -226,7 +226,7 @@ jobs:
           done
           unzip -qo "dist/squirrel-linux-x64.zip" -d /tmp/smoke_nscb
           chmod +x /tmp/smoke_bin/* /tmp/smoke_nscb/ztools/squirrel
-          docker run --rm -v /tmp/smoke_bin:/bins:ro -v /tmp/smoke_nscb:/nscb:ro fedora:latest sh -c '
+          docker run --rm -v /tmp/smoke_bin:/bins:ro -v /tmp/smoke_nscb:/nscb fedora:latest sh -c '
             set -e
             /bins/7zz i >/dev/null
             /bins/xdelta3 -V
