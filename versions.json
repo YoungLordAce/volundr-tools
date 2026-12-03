@@ -65,7 +65,7 @@
       "upstream_repo": "lusid1/pkg2zip",
       "upstream_url": "https://github.com/lusid1/pkg2zip",
       "release_tag": "latest",
-      "source_ref": "v2.3",
+      "source_ref": "2.3",
       "license": "Unlicense",
       "dest_subdir": "psvita"
     },

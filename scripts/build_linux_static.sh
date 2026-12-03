@@ -20,7 +20,7 @@ download_github_source() {
     repo="$1"
     ref="$2"
     dest="$3"
-    if printf '%s' "$ref" | grep -qE '^v[0-9]'; then
+    if printf '%s' "$ref" | grep -qE '^v?[0-9]'; then
         url="https://github.com/${repo}/archive/refs/tags/${ref}.tar.gz"
     else
         url="https://github.com/${repo}/archive/refs/heads/${ref}.tar.gz"
@@ -166,6 +166,9 @@ tar -xzf /tmp/pkg2zip.tar.gz -C /tmp/pkg2zip_src --strip-components=1
 
 for mf in /tmp/pkg2zip_src/Makefile /tmp/pkg2zip_src/makefile; do
     [ -f "$mf" ] && sed -i 's/-Werror//g' "$mf"
+done
+for f in /tmp/pkg2zip_src/*.[ch]; do
+    [ -f "$f" ] && sed -i -E 's/\bfseeko64\b/fseeko/g; s/\bftello64\b/ftello/g; s/\bstat64\b/stat/g; s/\bfopen64\b/fopen/g' "$f"
 done
 make -C /tmp/pkg2zip_src -j"$(nproc)" CC="gcc -static"
 strip /tmp/pkg2zip_src/pkg2zip
