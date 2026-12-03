@@ -9,6 +9,7 @@ VERSIONS_FILE="${2:-versions.json}"
 OUT_DIR="${3:-dist}"
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(realpath "$OUT_DIR")"
 
 read_ver_field() {
     python3 -c "import json, sys; d=json.load(open(sys.argv[1]))['tools'][sys.argv[2]]; print(d.get(sys.argv[3], ''))" \
@@ -142,6 +143,9 @@ tar -xzf /tmp/cdecrypt.tar.gz -C /tmp/cdecrypt_src --strip-components=1
 
 for mf in /tmp/cdecrypt_src/Makefile /tmp/cdecrypt_src/makefile; do
     [ -f "$mf" ] && sed -i 's/-Werror//g' "$mf"
+done
+for hf in /tmp/cdecrypt_src/*.h; do
+    [ -f "$hf" ] && sed -i -E 's/\bfseeko64\b/fseeko/g; s/\bftello64\b/ftello/g; s/\bstat64\b/stat/g; s/\bfopen64\b/fopen/g' "$hf"
 done
 make -C /tmp/cdecrypt_src -j"$(nproc)" CC="gcc -static"
 strip /tmp/cdecrypt_src/cdecrypt
