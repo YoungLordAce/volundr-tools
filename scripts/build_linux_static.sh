@@ -113,6 +113,9 @@ cmake -B /tmp/zarchive_build -S /tmp/zarchive_src \
     -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
     -DCMAKE_CXX_FLAGS="-include cstdint" \
     -DCMAKE_EXE_LINKER_FLAGS="-static"
+for lf in /tmp/zarchive_build/CMakeFiles/*.dir/link.txt; do
+    [ -f "$lf" ] && sed -i 's|/usr/lib/libzstd\.so[^ ]*|/usr/lib/libzstd.a|g' "$lf"
+done
 cmake --build /tmp/zarchive_build -j"$(nproc)"
 
 ZA_BIN="$(find /tmp/zarchive_build -maxdepth 2 -type f \( -name zarchive -o -name zarchiveTool \) -perm -111 | head -n 1)"
