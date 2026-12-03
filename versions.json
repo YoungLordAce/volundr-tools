@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "7z": {
+      "display_name": "7-Zip",
+      "upstream_repo": "ip7z/7zip",
+      "upstream_url": "https://github.com/ip7z/7zip",
+      "release_tag": "latest",
+      "license": "LGPL-2.1-or-later + unRAR",
+      "dest_subdir": "7z"
+    },
+    "chdman": {
+      "display_name": "chdman (MAME)",
+      "upstream_repo": "mamedev/mame",
+      "upstream_url": "https://github.com/mamedev/mame",
+      "release_tag": "latest",
+      "license": "GPL-2.0-or-later",
+      "dest_subdir": "chdman"
+    },
+    "dolphin": {
+      "display_name": "DolphinTool",
+      "upstream_repo": "dolphin-emu/dolphin",
+      "upstream_url": "https://dolphin-emu.org/download/",
+      "channel": "beta",
+      "license": "GPL-2.0-or-later",
+      "dest_subdir": "dolphin"
+    },
+    "psxpackager": {
+      "display_name": "PSXPackager",
+      "upstream_repo": "RupertAvery/PSXPackager",
+      "upstream_url": "https://github.com/RupertAvery/PSXPackager",
+      "release_tag": "latest",
+      "license": "MIT",
+      "dest_subdir": "psxpackager"
+    },
+    "squirrel": {
+      "display_name": "NSC_Builder (squirrel)",
+      "upstream_repo": "julesontheroad/NSC_BUILDER",
+      "upstream_url": "https://github.com/julesontheroad/NSC_BUILDER",
+      "release_tag": "latest",
+      "source_ref": "master",
+      "license": "MIT",
+      "dest_subdir": "nscb"
+    },
+    "zarchive": {
+      "display_name": "ZArchive",
+      "upstream_repo": "Exzap/ZArchive",
+      "upstream_url": "https://github.com/Exzap/ZArchive",
+      "release_tag": "latest",
+      "source_ref": "master",
+      "license": "MIT",
+      "dest_subdir": "wiiu"
+    },
+    "cdecrypt": {
+      "display_name": "CDecrypt",
+      "upstream_repo": "VitaSmith/cdecrypt",
+      "upstream_url": "https://github.com/VitaSmith/cdecrypt",
+      "release_tag": "v4.8",
+      "source_ref": "v4.8",
+      "license": "GPL-3.0-or-later",
+      "dest_subdir": "wiiu"
+    },
+    "pkg2zip": {
+      "display_name": "pkg2zip",
+      "upstream_repo": "lusid1/pkg2zip",
+      "upstream_url": "https://github.com/lusid1/pkg2zip",
+      "release_tag": "v2.3",
+      "source_ref": "v2.3",
+      "license": "Unlicense",
+      "dest_subdir": "psvita"
+    },
+    "xdelta3": {
+      "display_name": "xdelta3",
+      "upstream_repo": "jmacd/xdelta-gpl",
+      "upstream_url": "https://github.com/jmacd/xdelta-gpl",
+      "release_tag": "v3.1.0",
+      "source_ref": "v3.1.0",
+      "license": "GPL-2.0-or-later",
+      "dest_subdir": "xdelta3"
+    }
+  }
+}

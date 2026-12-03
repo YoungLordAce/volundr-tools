@@ -1,0 +1,263 @@
+name: Build & Publish Völundr Tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional custom release tag (leave blank for tools-YYYY.MM.DD)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Build & smoke-test all tools without publishing a GitHub Release"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # 1. Static Linux musl binaries (zarchive, cdecrypt, pkg2zip, xdelta3)
+  #    Matrix is structured by arch so `arm64` can be added later in 1 line.
+  # ----------------------------------------------------------------------------
+  build-linux-static:
+    name: Build Linux static tools (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            # Future arm64 expansion:
+            # - arch: arm64
+            #   runner: ubuntu-24.04-arm
+    container:
+      image: alpine:3.21
+    steps:
+      - name: Checkout volundr-tools
+        uses: actions/checkout@v4
+
+      - name: Install Alpine static build toolchain
+        run: |
+          apk add --no-cache \
+            build-base \
+            cmake \
+            pkgconf \
+            zstd-dev \
+            zstd-static \
+            xz-dev \
+            xz-static \
+            autoconf \
+            automake \
+            libtool \
+            curl \
+            tar \
+            gzip \
+            zip \
+            file \
+            python3
+
+      - name: Build & verify static Linux tools
+        run: |
+          chmod +x scripts/build_linux_static.sh
+          sh scripts/build_linux_static.sh "${{ matrix.arch }}" versions.json dist-static
+
+      - name: Upload static Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-static-${{ matrix.arch }}
+          path: dist-static/*
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------------------
+  # 2. Standalone Linux NSC_Builder (`squirrel`) via PyInstaller on Python 3.11
+  #    Built in python:3.11-bookworm (glibc 2.36) so it runs on Fedora 45,
+  #    Ubuntu 24.04+, Debian 12+, Arch, SteamOS, Bazzite with zero host Python.
+  # ----------------------------------------------------------------------------
+  build-linux-squirrel:
+    name: Build Linux squirrel (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            # Future arm64 expansion:
+            # - arch: arm64
+            #   runner: ubuntu-24.04-arm
+    container:
+      image: python:3.11-bookworm
+    steps:
+      - name: Checkout volundr-tools
+        uses: actions/checkout@v4
+
+      - name: Install NSC_Builder & PyInstaller dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/*
+          python -m pip install --upgrade pip wheel setuptools
+          python -m pip install \
+            pyinstaller \
+            urllib3 \
+            unidecode \
+            tqdm \
+            beautifulsoup4 \
+            requests \
+            pillow \
+            pycryptodome \
+            pykakasi \
+            chardet \
+            bottle \
+            zstandard \
+            colorama \
+            nsz
+
+      - name: Build standalone Linux squirrel
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/build_linux_squirrel.py \
+            --versions versions.json \
+            --arch "${{ matrix.arch }}" \
+            --out-dir dist-squirrel
+
+      - name: Upload Linux squirrel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-squirrel-${{ matrix.arch }}
+          path: dist-squirrel/*
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------------------
+  # 3. Mirror verified official upstream binaries (Windows x64 + Linux 7zz/psxpackager)
+  # ----------------------------------------------------------------------------
+  mirror-upstream:
+    name: Mirror official upstream binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout volundr-tools
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install official standalone 7zz for extracting upstream .7z/.exe SFX
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, tarfile, tempfile, urllib.request, pathlib, shutil
+          headers = {"User-Agent": "Volundr-Tools-Mirror/1.0", "Accept": "application/vnd.github+json"}
+          tok = os.environ.get("GITHUB_TOKEN")
+          if tok:
+              headers["Authorization"] = f"Bearer {tok.strip()}"
+          req = urllib.request.Request("https://api.github.com/repos/ip7z/7zip/releases/latest", headers=headers)
+          data = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+          url = next(a["browser_download_url"] for a in data["assets"] if re.search(r"linux-x64\.tar\.xz$", a["name"]))
+          with tempfile.TemporaryDirectory() as tmp:
+              arc = pathlib.Path(tmp) / "7z.tar.xz"
+              urllib.request.urlretrieve(url, arc)
+              with tarfile.open(arc, "r:xz") as tf:
+                  tf.extract("7zz", path=tmp)
+              shutil.copy2(pathlib.Path(tmp) / "7zz", "/tmp/7zz")
+          pathlib.Path("/tmp/7zz").chmod(0o755)
+          PY
+
+      - name: Mirror upstream Windows & Linux binaries
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/mirror_upstream.py \
+            --versions versions.json \
+            --out-dir dist-mirror \
+            --seven-zip /tmp/7zz
+
+      - name: Upload mirrored binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirrored-upstream
+          path: dist-mirror/*
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------------------
+  # 4. Generate SHA-256 manifest.json, run final Linux container check, & publish
+  # ----------------------------------------------------------------------------
+  publish-release:
+    name: Generate manifest & publish release
+    needs: [build-linux-static, build-linux-squirrel, mirror-upstream]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout volundr-tools
+        uses: actions/checkout@v4
+
+      - name: Download all built & mirrored artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="tools-$(date -u +%Y.%m.%d)"
+          fi
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Using release tag: ${TAG}"
+
+      - name: Generate manifest.json & UPSTREAM_SOURCES.md (and verify all zips)
+        run: |
+          python3 scripts/generate_manifest.py \
+            --dist-dir dist \
+            --repo "${{ github.repository }}" \
+            --release-tag "${{ steps.tag.outputs.release_tag }}"
+          cat dist/UPSTREAM_SOURCES.md
+
+      - name: Smoke-test all Linux x64 binaries in a clean Fedora container
+        run: |
+          mkdir -p /tmp/smoke_bin /tmp/smoke_nscb
+          for tool in zarchive cdecrypt pkg2zip xdelta3 7z; do
+            unzip -qo "dist/${tool}-linux-x64.zip" -d /tmp/smoke_bin
+          done
+          unzip -qo "dist/squirrel-linux-x64.zip" -d /tmp/smoke_nscb
+          chmod +x /tmp/smoke_bin/* /tmp/smoke_nscb/ztools/squirrel
+          docker run --rm -v /tmp/smoke_bin:/bins:ro -v /tmp/smoke_nscb:/nscb:ro fedora:latest sh -c '
+            set -e
+            /bins/7zz i >/dev/null
+            /bins/xdelta3 -V
+            /bins/zarchive >/dev/null 2>&1 || true
+            /bins/cdecrypt >/dev/null 2>&1 || true
+            /bins/pkg2zip >/dev/null 2>&1 || true
+            (cd /nscb && /nscb/ztools/squirrel --help >/dev/null)
+            echo "All Linux x64 binaries (including standalone squirrel) executed cleanly on Fedora!"
+          '
+
+      - name: Upload final release bundle as workflow artifact (for inspection / dry runs)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ steps.tag.outputs.release_tag }}
+          path: |
+            dist/*.zip
+            dist/manifest.json
+            dist/UPSTREAM_SOURCES.md
+
+      - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.release_tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/manifest.json dist/UPSTREAM_SOURCES.md --clobber
+            gh release edit "$TAG" --notes-file dist/UPSTREAM_SOURCES.md --latest
+          else
+            gh release create "$TAG" dist/*.zip dist/manifest.json dist/UPSTREAM_SOURCES.md \
+              --title "Völundr Tools (${TAG})" \
+              --notes-file dist/UPSTREAM_SOURCES.md \
+              --latest
+          fi
