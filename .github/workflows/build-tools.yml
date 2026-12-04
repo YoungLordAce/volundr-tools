@@ -112,6 +112,8 @@ jobs:
             bottle \
             zstandard \
             colorama \
+            googletrans>=4.0.2 \
+            whichcraft \
             nsz
 
       - name: Build standalone Linux squirrel

@@ -44,7 +44,7 @@ def _discover_nscb_modules(ztools_dir: Path) -> tuple[list[Path], list[str]]:
     search_paths: list[Path] = [ztools_dir]
     hidden_imports: set[str] = set()
 
-    for sub_name in ("lib", "Fs", "Drive", "mtp", "private", "web"):
+    for sub_name in ("lib", "Fs", "nutFs", "Drive", "mtp", "private", "web"):
         sub = ztools_dir / sub_name
         if sub.is_dir():
             search_paths.append(sub)
@@ -68,8 +68,11 @@ def _discover_nscb_modules(ztools_dir: Path) -> tuple[list[Path], list[str]]:
         elif parts[0] == "Fs" and len(parts) == 2:
             hidden_imports.add(f"Fs.{stem}")
             hidden_imports.add(stem)
-        elif parts[0] == "lib" and len(parts) == 3 and parts[1] == "Fs":
-            hidden_imports.add(f"Fs.{stem}")
+        elif parts[0] == "nutFs" and len(parts) == 2:
+            hidden_imports.add(f"nutFs.{stem}")
+            hidden_imports.add(stem)
+        elif parts[0] == "lib" and len(parts) == 3 and parts[1] in ("Fs", "nutFs"):
+            hidden_imports.add(f"{parts[1]}.{stem}")
 
     return search_paths, sorted(hidden_imports)
 
@@ -146,6 +149,19 @@ def main() -> int:
         if not squirrel_py.is_file():
             raise FileNotFoundError(f"Missing `{squirrel_py}` in {repo}@{ref}")
 
+        # Upstream `squirrel.py` calls `os.chdir(os.path.dirname(os.path.abspath(__file__)))`.
+        # Inside PyInstaller --onefile, `__file__` points to `/tmp/_MEIxxxxx/`, breaking
+        # `keys.txt` and `../zconfig` lookup! Anchor frozen binaries to `sys.executable`.
+        sq_src = squirrel_py.read_text(encoding="utf-8", errors="replace")
+        patched_chdir = (
+            "os.chdir(os.path.dirname(os.path.abspath("
+            "sys.executable if getattr(sys, 'frozen', False) else __file__)))"
+        )
+        old_chdir = "os.chdir(os.path.dirname(os.path.abspath(__file__)))"
+        if old_chdir not in sq_src:
+            raise RuntimeError("Could not find expected `os.chdir(...)` line in upstream squirrel.py")
+        squirrel_py.write_text(sq_src.replace(old_chdir, patched_chdir, 1), encoding="utf-8")
+
         search_paths, hidden_imports = _discover_nscb_modules(ztools_dir)
         hook_path = tmp_path / "rthook_nscb.py"
         _write_runtime_hook(hook_path)
@@ -214,6 +230,16 @@ def main() -> int:
             "PIL",
             "--collect-submodules",
             "nsz",
+            "--collect-submodules",
+            "googletrans",
+            "--collect-submodules",
+            "httpx",
+            "--collect-submodules",
+            "httpcore",
+            "--collect-submodules",
+            "h11",
+            "--collect-submodules",
+            "whichcraft",
         ]
 
         for sp in search_paths:
@@ -255,8 +281,8 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        # Smoke test `--help` from `stage` working dir (same cwd Völundr uses)
-        print("Running local smoke test on built `ztools/squirrel`...")
+        # Smoke test 1: `--help` from `stage` working dir (same cwd Völundr uses)
+        print("Running local smoke tests on built `ztools/squirrel`...")
         proc = subprocess.run(
             [str(stage / "ztools" / "squirrel"), "--help"],
             cwd=str(stage),
@@ -265,13 +291,61 @@ def main() -> int:
             timeout=30.0,
             check=False,
         )
-        print(f"Smoke test exit code: {proc.returncode}")
-        if proc.stdout:
-            print(proc.stdout[:500])
-        if proc.stderr:
-            print(proc.stderr[:500], file=sys.stderr)
+        print(f"Smoke test (--help) exit code: {proc.returncode}")
         if proc.returncode != 0:
+            if proc.stdout:
+                print(proc.stdout[:500])
+            if proc.stderr:
+                print(proc.stderr[:500], file=sys.stderr)
             raise RuntimeError(f"Built `squirrel --help` failed with exit code {proc.returncode}")
+
+        # Smoke test 2: Exercise the full `-t xci` import graph (sq_tools, Fs, nutFs, nutdb,
+        # googletrans) and verify `keys.txt` beside `ztools/squirrel` is actually loaded!
+        dummy_keys = stage / "ztools" / "keys.txt"
+        dummy_mlist = tmp_path / "empty_mlist.txt"
+        dummy_out = tmp_path / "smoke_out"
+        dummy_out.mkdir()
+        dummy_mlist.write_text("", encoding="utf-8")
+        dummy_keys.write_text(
+            "\n".join([
+                "header_key = " + "0" * 64,
+                "aes_kek_generation_source = " + "1" * 32,
+                "aes_key_generation_source = " + "2" * 32,
+                "key_area_key_application_source = " + "3" * 32,
+                "key_area_key_ocean_source = " + "4" * 32,
+                "key_area_key_system_source = " + "5" * 32,
+                "titlekek_source = " + "6" * 32,
+                "master_key_00 = " + "7" * 32,
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            proc2 = subprocess.run(
+                [
+                    str(stage / "ztools" / "squirrel"),
+                    "-t", "xci",
+                    "-o", str(dummy_out),
+                    "-tfile", str(dummy_mlist),
+                ],
+                cwd=str(stage),
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                check=False,
+            )
+            combined = f"{proc2.stdout}\n{proc2.stderr}"
+            print(f"Smoke test (-t xci imports & keys) exit code: {proc2.returncode}")
+            if "ModuleNotFoundError" in combined or "ImportError" in combined:
+                print(combined, file=sys.stderr)
+                raise RuntimeError("Built `squirrel` hit a missing module during `-t xci` smoke test!")
+            if "keys.txt missing" in combined.lower():
+                print(combined, file=sys.stderr)
+                raise RuntimeError("Built `squirrel` failed to locate `ztools/keys.txt` (keys.txt missing)!")
+        finally:
+            # NEVER ship dummy keys in the packaged release archive
+            dummy_keys.unlink(missing_ok=True)
+            shutil.rmtree(stage / "zconfig" / "DB", ignore_errors=True)
+            shutil.rmtree(stage / "ztools" / "DB", ignore_errors=True)
 
         args.out_dir.mkdir(parents=True, exist_ok=True)
         zip_name = f"squirrel-linux-{args.arch}.zip"
