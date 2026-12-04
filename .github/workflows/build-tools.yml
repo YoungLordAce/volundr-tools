@@ -1,6 +1,13 @@
 name: Build & Publish Völundr Tools
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/**"
+      - "versions.json"
+      - ".github/workflows/build-tools.yml"
   workflow_dispatch:
     inputs:
       release_tag:
