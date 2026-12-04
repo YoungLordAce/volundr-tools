@@ -235,7 +235,7 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
     enc_keyblock = AES.new(kak_app, AES.MODE_ECB).encrypt(bytes(range(64)))
     tid_le = bytes.fromhex(title_id_hex)[::-1]
 
-    def _make_nca(content_type: int, sec0_payload: bytes, is_pfs0: bool) -> bytes:
+    def _make_nca(content_type: int, sec0_payload: bytes, fs_type: int = 0) -> bytes:
         aligned_len = ((len(sec0_payload) + 0x1FF) // 0x200) * 0x200
         padded_payload = sec0_payload + b"\x00" * (aligned_len - len(sec0_payload))
         total_size = 0xC00 + len(padded_payload)
@@ -250,8 +250,8 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
         hdr[0x220] = 0  # cryptoType2
         hdr[0x240:0x248] = struct.pack("<II", 0xC00 // 0x200, total_size // 0x200)
         hdr[0x300:0x340] = enc_keyblock
-        if is_pfs0:
-            hdr[0x403] = 2  # Fs.PFS0
+        if fs_type:
+            hdr[0x403] = fs_type  # 2=PFS0, 3=ROMFS
             hdr[0x404] = 1  # Crypto.NONE
             hdr[0x440:0x448] = struct.pack("<Q", 0)
             hdr[0x448:0x450] = struct.pack("<Q", len(sec0_payload))
@@ -259,27 +259,37 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
 
     prog_nca_id = bytes.fromhex("11" * 16)
     prog_nca_name = prog_nca_id.hex() + ".nca"
-    prog_nca_bytes = _make_nca(content_type=0, sec0_payload=b"VOLUNDR_SWITCH_TEST_DATA" * 3000, is_pfs0=False)
+    prog_nca_bytes = _make_nca(content_type=0, sec0_payload=b"VOLUNDR_SWITCH_TEST_DATA" * 3000, fs_type=0)
 
-    # Build CNMT referencing prog_nca_bytes
-    cnmt = bytearray(0x30 + 0x38)
+    # Minimal Content.CONTROL NCA (contentType=2) with zeroed section so get_title() falls back cleanly
+    ctrl_nca_id = bytes.fromhex("33" * 16)
+    ctrl_nca_name = ctrl_nca_id.hex() + ".nca"
+    ctrl_nca_bytes = _make_nca(content_type=2, sec0_payload=b"\x00" * 0x1000, fs_type=0)
+
+    # Build CNMT referencing prog_nca_bytes + ctrl_nca_bytes
+    cnmt = bytearray(0x30 + 2 * 0x38)
     cnmt[0x00:0x08] = tid_le
     cnmt[0x08:0x0C] = struct.pack("<I", 0)  # version 0
     cnmt[0x0C] = 0x80  # Application
     cnmt[0x0E:0x10] = struct.pack("<H", 0x10)  # extended header offset
-    cnmt[0x10:0x12] = struct.pack("<H", 1)  # 1 content entry
+    cnmt[0x10:0x12] = struct.pack("<H", 2)  # 2 content entries
     cnmt[0x12:0x14] = struct.pack("<H", 0)  # 0 meta entries
-    # Content entry at 0x20 + 0x10 = 0x30 (56 bytes)
+    # Content entry 0: Program
     cnmt[0x30 + 0x20 : 0x30 + 0x30] = prog_nca_id
     cnmt[0x30 + 0x30 : 0x30 + 0x36] = len(prog_nca_bytes).to_bytes(6, "little")
     cnmt[0x30 + 0x36] = 1  # Content.PROGRAM
+    # Content entry 1: Control
+    cnmt[0x68 + 0x20 : 0x68 + 0x30] = ctrl_nca_id
+    cnmt[0x68 + 0x30 : 0x68 + 0x36] = len(ctrl_nca_bytes).to_bytes(6, "little")
+    cnmt[0x68 + 0x36] = 3  # Content.CONTROL
 
     cnmt_pfs0 = _pfs0([(f"Application_{title_id_hex.lower()}.cnmt", bytes(cnmt))])
     meta_nca_name = ("22" * 16) + ".cnmt.nca"
-    meta_nca_bytes = _make_nca(content_type=1, sec0_payload=cnmt_pfs0, is_pfs0=True)
+    meta_nca_bytes = _make_nca(content_type=1, sec0_payload=cnmt_pfs0, fs_type=2)
 
     nsp_bytes = _pfs0([
         (meta_nca_name, meta_nca_bytes),
+        (ctrl_nca_name, ctrl_nca_bytes),
         (prog_nca_name, prog_nca_bytes),
     ])
     nsp_path.write_bytes(nsp_bytes)
