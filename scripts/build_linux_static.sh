@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compile 100% static Linux musl ELF binaries for zarchive, cdecrypt, pkg2zip, and xdelta3.
+# Compile 100% static Linux musl ELF binaries for zarchive, cdecrypt, pkg2zip, xdelta3, and ps3dec.
 # Designed to run inside an Alpine Linux container (x86_64 today; arm64-ready via ARCH).
 
 set -eu
@@ -100,7 +100,7 @@ PYEOF
 # ------------------------------------------------------------------------------
 # 1. ZArchive (static C++20 + static libzstd.a)
 # ------------------------------------------------------------------------------
-echo "[1/4] Building static zarchive (${ARCH})..."
+echo "[1/5] Building static zarchive (${ARCH})..."
 ZA_REPO="$(read_ver_field zarchive upstream_repo)"
 ZA_REF="$(read_ver_field zarchive source_ref)"
 rm -rf /tmp/zarchive.tar.gz /tmp/zarchive_src /tmp/zarchive_build
@@ -133,7 +133,7 @@ package_single_binary "zarchive" "$ZA_BIN" "zarchive" "$ZA_REF" "/tmp/zarchive_s
 # ------------------------------------------------------------------------------
 # 2. CDecrypt (static C)
 # ------------------------------------------------------------------------------
-echo "[2/4] Building static cdecrypt (${ARCH})..."
+echo "[2/5] Building static cdecrypt (${ARCH})..."
 CD_REPO="$(read_ver_field cdecrypt upstream_repo)"
 CD_REF="$(read_ver_field cdecrypt source_ref)"
 rm -rf /tmp/cdecrypt.tar.gz /tmp/cdecrypt_src
@@ -156,7 +156,7 @@ package_single_binary "cdecrypt" /tmp/cdecrypt_src/cdecrypt "cdecrypt" "$CD_REF"
 # ------------------------------------------------------------------------------
 # 3. pkg2zip (static C)
 # ------------------------------------------------------------------------------
-echo "[3/4] Building static pkg2zip (${ARCH})..."
+echo "[3/5] Building static pkg2zip (${ARCH})..."
 P2Z_REPO="$(read_ver_field pkg2zip upstream_repo)"
 P2Z_REF="$(read_ver_field pkg2zip source_ref)"
 rm -rf /tmp/pkg2zip.tar.gz /tmp/pkg2zip_src
@@ -179,7 +179,7 @@ package_single_binary "pkg2zip" /tmp/pkg2zip_src/pkg2zip "pkg2zip" "$P2Z_REF" "/
 # ------------------------------------------------------------------------------
 # 4. xdelta3 (static C + static liblzma)
 # ------------------------------------------------------------------------------
-echo "[4/4] Building static xdelta3 (${ARCH})..."
+echo "[4/5] Building static xdelta3 (${ARCH})..."
 XD_REPO="$(read_ver_field xdelta3 upstream_repo)"
 XD_REF="$(read_ver_field xdelta3 source_ref)"
 rm -rf /tmp/xdelta.tar.gz /tmp/xdelta_src
@@ -204,4 +204,43 @@ verify_static_elf "${XD_BUILD_DIR}/xdelta3"
 "${XD_BUILD_DIR}/xdelta3" -V
 package_single_binary "xdelta3" "${XD_BUILD_DIR}/xdelta3" "xdelta3" "$XD_REF" "${XD_BUILD_DIR}/COPYING"
 
-echo "All 4 static Linux (${ARCH}) binaries built and verified!"
+# ------------------------------------------------------------------------------
+# 5. PS3Dec (static C + static mbedTLS)
+# ------------------------------------------------------------------------------
+echo "[5/5] Building static ps3dec (${ARCH})..."
+PS3_REPO="$(read_ver_field ps3dec upstream_repo)"
+PS3_REF="$(read_ver_field ps3dec source_ref)"
+rm -rf /tmp/ps3dec.tar.gz /tmp/ps3dec_src /tmp/ps3dec_build
+mkdir -p /tmp/ps3dec_src
+download_github_source "$PS3_REPO" "$PS3_REF" /tmp/ps3dec.tar.gz
+tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
+
+cmake -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
+    -DCMAKE_EXE_LINKER_FLAGS="-static"
+for lf in /tmp/ps3dec_build/CMakeFiles/*.dir/link.txt /tmp/ps3dec_build/*/CMakeFiles/*.dir/link.txt; do
+    [ -f "$lf" ] && sed -i 's|/usr/lib/libmbedcrypto\.so[^ ]*|/usr/lib/libmbedcrypto.a|g; s|/usr/lib/libmbedtls\.so[^ ]*|/usr/lib/libmbedtls.a|g; s|/usr/lib/libmbedx509\.so[^ ]*|/usr/lib/libmbedx509.a|g' "$lf"
+done
+cmake --build /tmp/ps3dec_build -j"$(nproc)"
+
+PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f \( -name PS3Dec -o -name ps3dec \) -perm -111 | head -n 1)"
+if [ -z "$PS3_BIN" ]; then
+    echo "ERROR: PS3Dec binary not found in /tmp/ps3dec_build" >&2
+    find /tmp/ps3dec_build -maxdepth 3 -ls
+    exit 1
+fi
+strip "$PS3_BIN"
+verify_static_elf "$PS3_BIN"
+"$PS3_BIN" >/dev/null 2>&1 || true
+PS3_LIC=""
+for cand in /tmp/ps3dec_src/LICENSE /tmp/ps3dec_src/LICENSE.txt /tmp/ps3dec_src/UNLICENSE; do
+    if [ -f "$cand" ]; then
+        PS3_LIC="$cand"
+        break
+    fi
+done
+package_single_binary "ps3dec" "$PS3_BIN" "PS3Dec" "$PS3_REF" "$PS3_LIC"
+
+echo "All 5 static Linux (${ARCH}) binaries built and verified!"

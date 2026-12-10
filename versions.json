@@ -77,6 +77,15 @@
       "source_ref": "v3.1.0",
       "license": "GPL-2.0-or-later",
       "dest_subdir": "xdelta3"
+    },
+    "ps3dec": {
+      "display_name": "PS3Dec",
+      "upstream_repo": "tonyp7/PS3Dec",
+      "upstream_url": "https://github.com/tonyp7/PS3Dec",
+      "release_tag": "latest",
+      "source_ref": "master",
+      "license": "Unlicense",
+      "dest_subdir": "ps3"
     }
   }
 }

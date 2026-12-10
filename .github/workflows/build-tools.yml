@@ -56,6 +56,8 @@ jobs:
             zstd-static \
             xz-dev \
             xz-static \
+            mbedtls-dev \
+            mbedtls-static \
             autoconf \
             automake \
             libtool \
@@ -193,11 +195,99 @@ jobs:
           if-no-files-found: error
 
   # ----------------------------------------------------------------------------
+  # 3b. Static Windows x64 PS3Dec (`tonyp7/PS3Dec`) via MSYS2 MinGW-w64 + mbedTLS
+  # ----------------------------------------------------------------------------
+  build-windows-ps3dec:
+    name: Build Windows static PS3Dec (x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout volundr-tools
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-mbedtls
+            curl
+            tar
+            zip
+            python
+
+      - name: Build & package static Windows PS3Dec.exe
+        run: |
+          set -eu
+          mkdir -p dist-win-ps3dec
+          OUT_DIR="$(realpath dist-win-ps3dec)"
+          PS3_REPO="$(python -c "import json; print(json.load(open('versions.json'))['tools']['ps3dec']['upstream_repo'])")"
+          PS3_REF="$(python -c "import json; print(json.load(open('versions.json'))['tools']['ps3dec']['source_ref'])")"
+          curl -fsSL -o /tmp/ps3dec.tar.gz "https://github.com/${PS3_REPO}/archive/refs/heads/${PS3_REF}.tar.gz"
+          rm -rf /tmp/ps3dec_src /tmp/ps3dec_build
+          mkdir -p /tmp/ps3dec_src
+          tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
+          cmake -G Ninja -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build /tmp/ps3dec_build
+          PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f -iname 'PS3Dec.exe' | head -n 1)"
+          if [ -z "$PS3_BIN" ]; then
+            echo "ERROR: PS3Dec.exe not found" >&2
+            exit 1
+          fi
+          strip "$PS3_BIN"
+          stage="/tmp/stage_ps3dec_win"
+          rm -rf "$stage" && mkdir -p "$stage"
+          cp "$PS3_BIN" "${stage}/PS3Dec.exe"
+          cat > "${stage}/UPSTREAM.txt" <<EOF
+          Tool: PS3Dec
+          Upstream: https://github.com/${PS3_REPO}
+          Version/Ref: ${PS3_REF}
+          License: Unlicense
+          Notes: Statically linked Windows x64 binary built from unmodified upstream source.
+          EOF
+          (cd "$stage" && zip -9 -q -r "${OUT_DIR}/ps3dec-windows-x64.zip" .)
+          python - <<PYEOF
+          import json, pathlib
+          meta = {
+              "platform": "windows",
+              "arch": "x64",
+              "tool_key": "ps3dec",
+              "version": "${PS3_REF}",
+              "filename": "ps3dec-windows-x64.zip",
+              "layout": "single_binary",
+              "binary": "PS3Dec.exe",
+              "dest_subdir": "ps3",
+              "upstream_repo": "${PS3_REPO}",
+              "upstream_url": "https://github.com/${PS3_REPO}",
+              "license": "Unlicense",
+          }
+          pathlib.Path("${OUT_DIR}/ps3dec-windows-x64.meta.json").write_text(
+              json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+          )
+          PYEOF
+
+      - name: Upload Windows PS3Dec artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ps3dec-x64
+          path: dist-win-ps3dec/*
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------------------
   # 4. Generate SHA-256 manifest.json, run final Linux container check, & publish
   # ----------------------------------------------------------------------------
   publish-release:
     name: Generate manifest & publish release
-    needs: [build-linux-static, build-linux-squirrel, mirror-upstream]
+    needs: [build-linux-static, build-linux-squirrel, mirror-upstream, build-windows-ps3dec]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout volundr-tools
@@ -230,7 +320,7 @@ jobs:
       - name: Smoke-test all Linux x64 binaries in a clean Fedora container
         run: |
           mkdir -p /tmp/smoke_bin /tmp/smoke_nscb
-          for tool in zarchive cdecrypt pkg2zip xdelta3 7z; do
+          for tool in zarchive cdecrypt pkg2zip xdelta3 ps3dec 7z; do
             unzip -qo "dist/${tool}-linux-x64.zip" -d /tmp/smoke_bin
           done
           unzip -qo "dist/squirrel-linux-x64.zip" -d /tmp/smoke_nscb
@@ -242,8 +332,9 @@ jobs:
             /bins/zarchive >/dev/null 2>&1 || true
             /bins/cdecrypt >/dev/null 2>&1 || true
             /bins/pkg2zip >/dev/null 2>&1 || true
+            /bins/PS3Dec >/dev/null 2>&1 || true
             (cd /nscb && /nscb/ztools/squirrel --help >/dev/null)
-            echo "All Linux x64 binaries (including standalone squirrel) executed cleanly on Fedora!"
+            echo "All Linux x64 binaries (including standalone squirrel and PS3Dec) executed cleanly on Fedora!"
           '
 
       - name: Upload final release bundle as workflow artifact (for inspection / dry runs)
