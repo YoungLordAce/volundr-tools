@@ -62,6 +62,7 @@ jobs:
             automake \
             libtool \
             curl \
+            bzip2 \
             tar \
             gzip \
             zip \
@@ -216,7 +217,7 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-mbedtls
+            bzip2
             curl
             tar
             zip
@@ -227,23 +228,57 @@ jobs:
           set -eu
           mkdir -p dist-win-ps3dec
           OUT_DIR="$(realpath dist-win-ps3dec)"
+
+          # tonyp7/PS3Dec requires mbedTLS 4.x (TF-PSA-Crypto); build static mbedTLS 4.2.0
+          MBEDTLS_VERSION="4.2.0"
+          MBEDTLS_SHA256="2bed9d713b4668f76553b097e72b8aa30bc8f112a940d7ae228d524bbde6ffea"
+          rm -rf /tmp/mbedtls.tar.bz2 /tmp/mbedtls_src /tmp/mbedtls_build /tmp/mbedtls_inst
+          mkdir -p /tmp/mbedtls_src /tmp/mbedtls_build /tmp/mbedtls_inst
+          MBED_SRC="$(cygpath -m /tmp/mbedtls_src)"
+          MBED_BLD="$(cygpath -m /tmp/mbedtls_build)"
+          MBED_INS="$(cygpath -m /tmp/mbedtls_inst)"
+          curl -fsSL -o /tmp/mbedtls.tar.bz2 \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2"
+          echo "${MBEDTLS_SHA256}  /tmp/mbedtls.tar.bz2" | sha256sum -c -
+          tar -xjf /tmp/mbedtls.tar.bz2 -C /tmp/mbedtls_src --strip-components=1
+          cmake -G Ninja -B "$MBED_BLD" -S "$MBED_SRC" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$MBED_INS" \
+            -DENABLE_PROGRAMS=OFF \
+            -DENABLE_TESTING=OFF \
+            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+            -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+          cmake --build "$MBED_BLD"
+          cmake --install "$MBED_BLD"
+
           PS3_REPO="$(python -c "import json; print(json.load(open('versions.json'))['tools']['ps3dec']['upstream_repo'])")"
           PS3_REF="$(python -c "import json; print(json.load(open('versions.json'))['tools']['ps3dec']['source_ref'])")"
           curl -fsSL -o /tmp/ps3dec.tar.gz "https://github.com/${PS3_REPO}/archive/refs/heads/${PS3_REF}.tar.gz"
           rm -rf /tmp/ps3dec_src /tmp/ps3dec_build
-          mkdir -p /tmp/ps3dec_src
+          mkdir -p /tmp/ps3dec_src /tmp/ps3dec_build
+          PS3_SRC="$(cygpath -m /tmp/ps3dec_src)"
+          PS3_BLD="$(cygpath -m /tmp/ps3dec_build)"
           tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
-          cmake -G Ninja -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
+          cmake -G Ninja -B "$PS3_BLD" -S "$PS3_SRC" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$MBED_INS" \
             -DBUILD_SHARED_LIBS=OFF \
-            -DCMAKE_EXE_LINKER_FLAGS="-static"
-          cmake --build /tmp/ps3dec_build
+            -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc"
+          cmake --build "$PS3_BLD"
           PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f -iname 'PS3Dec.exe' | head -n 1)"
           if [ -z "$PS3_BIN" ]; then
             echo "ERROR: PS3Dec.exe not found" >&2
             exit 1
           fi
           strip "$PS3_BIN"
+          echo "Checking Windows DLL imports (must only use standard Windows system DLLs):"
+          DLLS="$(objdump -p "$PS3_BIN" | grep 'DLL Name:' || true)"
+          echo "$DLLS"
+          if echo "$DLLS" | grep -qiE 'libgomp|libwinpthread|libgcc|libmbed|libtfpsa'; then
+            echo "ERROR: PS3Dec.exe still depends on non-system MinGW/mbedTLS DLLs!" >&2
+            exit 1
+          fi
+          "$PS3_BIN" >/dev/null 2>&1 || true
           stage="/tmp/stage_ps3dec_win"
           rm -rf "$stage" && mkdir -p "$stage"
           cp "$PS3_BIN" "${stage}/PS3Dec.exe"

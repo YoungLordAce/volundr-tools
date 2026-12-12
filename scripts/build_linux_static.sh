@@ -205,9 +205,28 @@ verify_static_elf "${XD_BUILD_DIR}/xdelta3"
 package_single_binary "xdelta3" "${XD_BUILD_DIR}/xdelta3" "xdelta3" "$XD_REF" "${XD_BUILD_DIR}/COPYING"
 
 # ------------------------------------------------------------------------------
-# 5. PS3Dec (static C + static mbedTLS)
+# 5. PS3Dec (static C + OpenMP + static mbedTLS 4.x / TF-PSA-Crypto)
 # ------------------------------------------------------------------------------
 echo "[5/5] Building static ps3dec (${ARCH})..."
+MBEDTLS_VERSION="4.2.0"
+MBEDTLS_SHA256="2bed9d713b4668f76553b097e72b8aa30bc8f112a940d7ae228d524bbde6ffea"
+rm -rf /tmp/mbedtls.tar.bz2 /tmp/mbedtls_src /tmp/mbedtls_build /tmp/mbedtls_inst
+mkdir -p /tmp/mbedtls_src
+echo "  Downloading mbedTLS ${MBEDTLS_VERSION} (required for tonyp7/PS3Dec PSA Crypto API)..."
+curl -fsSL -o /tmp/mbedtls.tar.bz2 \
+    "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2"
+echo "${MBEDTLS_SHA256}  /tmp/mbedtls.tar.bz2" | sha256sum -c -
+tar -xjf /tmp/mbedtls.tar.bz2 -C /tmp/mbedtls_src --strip-components=1
+cmake -B /tmp/mbedtls_build -S /tmp/mbedtls_src \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/tmp/mbedtls_inst \
+    -DENABLE_PROGRAMS=OFF \
+    -DENABLE_TESTING=OFF \
+    -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+    -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+cmake --build /tmp/mbedtls_build -j"$(nproc)"
+cmake --install /tmp/mbedtls_build
+
 PS3_REPO="$(read_ver_field ps3dec upstream_repo)"
 PS3_REF="$(read_ver_field ps3dec source_ref)"
 rm -rf /tmp/ps3dec.tar.gz /tmp/ps3dec_src /tmp/ps3dec_build
@@ -217,12 +236,9 @@ tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
 
 cmake -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH=/tmp/mbedtls_inst \
     -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
     -DCMAKE_EXE_LINKER_FLAGS="-static"
-for lf in /tmp/ps3dec_build/CMakeFiles/*.dir/link.txt /tmp/ps3dec_build/*/CMakeFiles/*.dir/link.txt; do
-    [ -f "$lf" ] && sed -i 's|/usr/lib/libmbedcrypto\.so[^ ]*|/usr/lib/libmbedcrypto.a|g; s|/usr/lib/libmbedtls\.so[^ ]*|/usr/lib/libmbedtls.a|g; s|/usr/lib/libmbedx509\.so[^ ]*|/usr/lib/libmbedx509.a|g' "$lf"
-done
 cmake --build /tmp/ps3dec_build -j"$(nproc)"
 
 PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f \( -name PS3Dec -o -name ps3dec \) -perm -111 | head -n 1)"

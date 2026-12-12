@@ -83,7 +83,7 @@
       "upstream_repo": "tonyp7/PS3Dec",
       "upstream_url": "https://github.com/tonyp7/PS3Dec",
       "release_tag": "latest",
-      "source_ref": "master",
+      "source_ref": "main",
       "license": "Unlicense",
       "dest_subdir": "ps3"
     }
