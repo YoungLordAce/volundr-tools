@@ -231,10 +231,11 @@ def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
     if keys_py.is_file():
         ksrc = keys_py.read_text(encoding="utf-8", errors="replace")
         ksrc_new = ksrc.replace("range(20)", "range(32)")
-        ksrc_new = ksrc_new.replace(
-            "keyAreaKeys = []",
-            "keyAreaKeys = []\n\ttitleKeks = [None] * 32",
-            1,
+        ksrc_new = re.sub(
+            r"(\r?\n)\tkeyAreaKeys = \[\]",
+            r"\1\tkeyAreaKeys = []\1\ttitleKeks = [None] * 32",
+            ksrc_new,
+            count=1,
         )
         ksrc_new = ksrc_new.replace(
             "titleKeks.append(crypto.decrypt(uhx(keys['titlekek_source'])).hex())",
@@ -242,6 +243,8 @@ def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
         )
         if ksrc_new != ksrc:
             keys_py.write_text(ksrc_new, encoding="utf-8")
+            import py_compile
+            py_compile.compile(str(keys_py), doraise=True)
             print("Patched lib/Keys.py key generation range(20) -> range(32) and indexed titleKeks[i]")
 
     # Fix Linux `-t cnsp`/`-t nsp` `os.remove(outf)` -> `os.remove(xmlfile)` bug and

@@ -262,13 +262,14 @@ jobs:
           PS3_SRC="$(cygpath -m /tmp/ps3dec_src)"
           PS3_BLD="$(cygpath -m /tmp/ps3dec_build)"
           tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
-          cmake -G Ninja -B "$PS3_BLD" -S "$PS3_SRC" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_PREFIX_PATH="$MBED_INS" \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc"
-          cmake --build "$PS3_BLD"
+          # Compile PS3Dec directly with MinGW gcc + static libgomp/libwinpthread + static libtfpsacrypto
+          # (avoids CMake FindOpenMP failing probe links when `-static` is set globally).
+          gcc -O2 -std=c99 -fopenmp \
+            "$PS3_SRC/src/PS3Dec.c" \
+            -I"$MBED_INS/include" \
+            "$MBED_INS/lib/libtfpsacrypto.a" \
+            -static -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lbcrypt \
+            -o "$PS3_BLD/PS3Dec.exe"
           PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f -iname 'PS3Dec.exe' | head -n 1)"
           if [ -z "$PS3_BIN" ]; then
             echo "ERROR: PS3Dec.exe not found" >&2

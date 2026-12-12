@@ -233,17 +233,18 @@ cmake --install /tmp/mbedtls_build
 PS3_REPO="$(read_ver_field ps3dec upstream_repo)"
 PS3_REF="$(read_ver_field ps3dec source_ref)"
 rm -rf /tmp/ps3dec.tar.gz /tmp/ps3dec_src /tmp/ps3dec_build
-mkdir -p /tmp/ps3dec_src
+mkdir -p /tmp/ps3dec_src /tmp/ps3dec_build
 download_github_source "$PS3_REPO" "$PS3_REF" /tmp/ps3dec.tar.gz
 tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
 
-cmake -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    -DCMAKE_PREFIX_PATH=/tmp/mbedtls_inst \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_EXE_LINKER_FLAGS="-static"
-cmake --build /tmp/ps3dec_build -j"$(nproc)"
+# Compile PS3Dec directly with gcc -fopenmp -static so GCC picks libgomp.a instead of
+# CMake's FindOpenMP hardcoding `/usr/lib/libgomp.so` (which fails under `-static`).
+gcc -O2 -std=c99 -fopenmp -static \
+    /tmp/ps3dec_src/src/PS3Dec.c \
+    -I/tmp/mbedtls_inst/include \
+    /tmp/mbedtls_inst/lib/libtfpsacrypto.a \
+    -lpthread -lm \
+    -o /tmp/ps3dec_build/PS3Dec
 
 PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f \( -name PS3Dec -o -name ps3dec \) -perm -111 | head -n 1)"
 if [ -z "$PS3_BIN" ]; then
