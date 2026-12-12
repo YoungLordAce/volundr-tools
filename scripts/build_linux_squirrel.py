@@ -106,18 +106,34 @@ if getattr(sys, "frozen", False):
 
 def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
     """
-    Apply minimal, surgical compatibility patches to upstream NSC_Builder for Python 3.11+
-    and PyInstaller --onefile execution:
+    Apply minimal, surgical compatibility patches to upstream NSC_Builder for Python 3.11+,
+    Linux POSIX semantics, modern Switch FW 19-20+ titles, and PyInstaller --onefile execution:
 
       1. `squirrel.py`: anchor `os.chdir(...)` to `sys.executable` when frozen instead of
          `/tmp/_MEIxxxxx/` so `keys.txt` and `../zconfig` resolve beside the executable.
-      2. `Fs/Type.py` & `nutFs/Type.py` (any `IntEnum` subclass in `ztools/`): restore
+      2. `squirrel.py`: guard top-level `if args.patchversion:` with `and args.set_cnmt_RSV:`
+         so passing `-pv false` alongside `-dmul` never falls through to `int('false')`
+         and logs `Exception: invalid literal for int() with base 10: 'false'`; also print
+         concise traceback location on unexpected `BaseException` inside `direct_multi`.
+      3. `Fs/Type.py` & `nutFs/Type.py` (any `IntEnum` subclass in `ztools/`): restore
          Python 3.7-3.10 `Enum.__str__` formatting (`'Content.META'` instead of `'1'`).
          Python 3.11 PEP 663 changed `IntEnum.__str__` to `int.__str__`, which silently
          breaks all 200+ `str(nca.header.contentType) == 'Content.META'` checks in
          NSC_Builder and causes empty 62 KB `UNKNOWN.xci` outputs!
-      3. `lib/Keys.py`: bump `range(20)` -> `range(32)` so modern Switch FW 20+ master keys
+      4. `lib/Keys.py`: bump `range(20)` -> `range(32)` so modern Switch FW 20+ master keys
          (`master_key_14`..`master_key_1f`) never raise `IndexError`.
+      5. `Fs/Nsp.py`, `Fs/Xci.py`, `Fs/ChromeNsp.py`, `Fs/ChromeXci.py`:
+         - Fix critical Linux `-t cnsp`/`-t nsp` bug where `append_content` /
+           `append_clean_content` call `os.remove(outf)` instead of `os.remove(xmlfile)`
+           while `fp` is open on the output `.nsp`. On Windows `os.remove(outf)` fails
+           silently (`PermissionError`), whereas on Linux POSIX unlinking an open file
+           succeeds and deletes the merged `.nsp` right out of `out_dir`!
+         - Normalize `'false'`/`'False'`/`False` for `vkeypatch` and `keypatch` so mixed
+           string/boolean values never trigger `int('false')` or accidental keygen patching.
+      6. `Fs/Nca.py`: fix Windows-only `outfolder = str(ofolder)+'\\\\'` in `xml_gen` and
+         `xml_gen_mod` to use `os.path.join(str(ofolder), os.path.basename(xmlname))`.
+      7. `lib/sq_tools.py`: guard `getMinRSV` / `getTopRSV` against non-integer/`'false'`
+         key generations and cleanly support FW 19-20+ (`keygeneration >= 12`, e.g. `0x12`).
     """
     squirrel_py = ztools_dir / "squirrel.py"
     sq_src = squirrel_py.read_text(encoding="utf-8", errors="replace")
@@ -128,7 +144,56 @@ def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
     old_chdir = "os.chdir(os.path.dirname(os.path.abspath(__file__)))"
     if old_chdir not in sq_src:
         raise RuntimeError("Could not find expected `os.chdir(...)` line in upstream squirrel.py")
-    squirrel_py.write_text(sq_src.replace(old_chdir, patched_chdir, 1), encoding="utf-8")
+    sq_src = sq_src.replace(old_chdir, patched_chdir, 1)
+
+    # Guard stray top-level `if args.patchversion:` block meant only for `--set_cnmt_RSV`
+    old_pv_guard = (
+        "\t\tif args.patchversion:\n"
+        "\t\t\tfor input in args.patchversion:\n"
+        "\t\t\t\ttry:\n"
+        "\t\t\t\t\tnumber = int(input)\n"
+        "\t\t\t\t\tbreak\n"
+        "\t\t\t\texcept BaseException as e:\n"
+        "\t\t\t\t\tPrint.error('Exception: ' + str(e))\n"
+        "\t\t\telse:\n"
+        "\t\t\t\tnumber = 336592896\n"
+        "\t\tif args.set_cnmt_RSV:"
+    )
+    new_pv_guard = old_pv_guard.replace(
+        "\t\tif args.patchversion:\n",
+        "\t\tif args.patchversion and args.set_cnmt_RSV:\n",
+        1,
+    )
+    if old_pv_guard not in sq_src:
+        # Handle CRLF line endings gracefully
+        old_pv_guard_crlf = old_pv_guard.replace("\n", "\r\n")
+        if old_pv_guard_crlf in sq_src:
+            sq_src = sq_src.replace(old_pv_guard_crlf, new_pv_guard.replace("\n", "\r\n"), 1)
+        else:
+            raise RuntimeError("Could not find top-level `if args.patchversion:` RSV block in squirrel.py")
+    else:
+        sq_src = sq_src.replace(old_pv_guard, new_pv_guard, 1)
+    print("Patched squirrel.py top-level `if args.patchversion:` guard for `-pv false` safety")
+
+    # Surface file/line traceback info when `direct_multi` catches an unexpected BaseException
+    dm_start = sq_src.find("if args.direct_multi:")
+    dm_end = sq_src.find("if args.direct_splitter:", dm_start) if dm_start != -1 else -1
+    if dm_start != -1 and dm_end != -1:
+        dm_slice = sq_src[dm_start:dm_end]
+        dm_patched = re.sub(
+            r"([ \t]*)except BaseException as e:(\r?\n)\1([ \t]+)Print\.error\('Exception: ' \+ str\(e\)\)",
+            (
+                r"\1except BaseException as e:\2"
+                r"\1\3Print.error('Exception: ' + str(e))\2"
+                r"\1\3import traceback as _tb; Print.error('Traceback: ' + ' | '.join(l.strip() for l in _tb.format_exc().splitlines()[-4:]))"
+            ),
+            dm_slice,
+        )
+        if dm_patched != dm_slice:
+            sq_src = sq_src[:dm_start] + dm_patched + sq_src[dm_end:]
+            print("Patched squirrel.py `direct_multi` exception handlers to include traceback lines")
+
+    squirrel_py.write_text(sq_src, encoding="utf-8")
 
     # Patch every IntEnum subclass under `py/ztools/` to preserve `ClassName.MEMBER` in str()
     enum_class_re = re.compile(r"^([ \t]*class\s+\w+\s*\(\s*(?:enum\.)?IntEnum\s*\)\s*:\s*)$", re.MULTILINE)
@@ -167,12 +232,122 @@ def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
             keys_py.write_text(ksrc.replace("range(20)", "range(32)"), encoding="utf-8")
             print("Patched lib/Keys.py key generation range(20) -> range(32)")
 
+    # Fix Linux `-t cnsp`/`-t nsp` `os.remove(outf)` -> `os.remove(xmlfile)` bug and
+    # normalize `vkeypatch` / `keypatch` across Fs/{Nsp,Xci,ChromeNsp,ChromeXci}.py
+    xml_remove_re = re.compile(
+        r"(fp\.flush\(\)\r?\n[ \t]*try:\r?\n[ \t]*)os\.remove\(outf\)"
+    )
+    total_xml_remove_fixes = 0
+    for rel_name in ("Nsp.py", "Xci.py", "ChromeNsp.py", "ChromeXci.py"):
+        fs_file = ztools_dir / "Fs" / rel_name
+        if not fs_file.is_file():
+            continue
+        fsrc = fs_file.read_text(encoding="utf-8", errors="replace")
+        new_fsrc, n_xml = xml_remove_re.subn(r"\1os.remove(xmlfile)", fsrc)
+        total_xml_remove_fixes += n_xml
 
-def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_id_hex: str = "0100000000010000") -> None:
+        # Normalize vkeypatch in get_content() so 'false'/'FALSE'/False never invoke xml_gen_mod()
+        new_fsrc = re.sub(
+            r"([ \t]*)if vkeypatch=='false':(\r?\n)\1\tvkeypatch=False",
+            r"\1if vkeypatch is False or str(vkeypatch).strip().lower() == 'false':\2\1\tvkeypatch=False",
+            new_fsrc,
+        )
+        # Normalize keypatch at the top of append_clean_content() so False / 'FALSE' / 'false'
+        # stays canonical `'false'` and never coerces `False` -> `int(False) == 0`
+        new_fsrc = re.sub(
+            r"([ \t]*)if keypatch != 'false':(\r?\n)\1\ttry:(\r?\n)\1\t\tkeypatch = int\(keypatch\)",
+            (
+                r"\1if keypatch is False or str(keypatch).strip().lower() == 'false':\2"
+                r"\1\tkeypatch = 'false'\2"
+                r"\1if keypatch != 'false':\2"
+                r"\1\ttry:\3"
+                r"\1\t\tkeypatch = int(keypatch)"
+            ),
+            new_fsrc,
+        )
+
+        if new_fsrc != fsrc:
+            fs_file.write_text(new_fsrc, encoding="utf-8")
+            print(f"Patched Fs/{rel_name} (fixed {n_xml} xmlfile unlink(s) + keypatch normalization)")
+
+    if total_xml_remove_fixes < 4:
+        raise RuntimeError(
+            f"Expected at least 4 `os.remove(outf)` -> `os.remove(xmlfile)` fixes in Fs/*.py, got {total_xml_remove_fixes}"
+        )
+
+    # Fix Windows-only backslash concatenation in Fs/Nca.py xml_gen / xml_gen_mod
+    nca_py = ztools_dir / "Fs" / "Nca.py"
+    if nca_py.is_file():
+        nsrc = nca_py.read_text(encoding="utf-8", errors="replace")
+        new_nsrc, n_nca_paths = re.subn(
+            r"([ \t]*)outfolder = str\(ofolder\)\+'\\\\'\r?\n\1textpath = os\.path\.join\(outfolder, xmlname\)",
+            r"\1textpath = os.path.join(str(ofolder), os.path.basename(xmlname))",
+            nsrc,
+        )
+        if n_nca_paths == 0:
+            raise RuntimeError("Could not find expected `outfolder = str(ofolder)+'\\\\'` path join in Fs/Nca.py")
+        nca_py.write_text(new_nsrc, encoding="utf-8")
+        print(f"Patched Fs/Nca.py xml_gen/xml_gen_mod Linux path join ({n_nca_paths} site(s))")
+
+    # Harden lib/sq_tools.py getMinRSV/getTopRSV/getFWRangeKG for non-int keygen & FW 19-20+
+    sq_tools_py = ztools_dir / "lib" / "sq_tools.py"
+    if sq_tools_py.is_file():
+        tsrc = sq_tools_py.read_text(encoding="utf-8", errors="replace")
+        tsrc_new = re.sub(
+            r"(def getTopRSV\(keygeneration, RSV\):\r?\n)",
+            (
+                r"\1\ttry:\n"
+                r"\t\tif isinstance(keygeneration, bool) or str(keygeneration).strip().lower() == 'false':\n"
+                r"\t\t\treturn RSV\n"
+                r"\t\tkeygeneration = int(keygeneration)\n"
+                r"\texcept Exception:\n"
+                r"\t\treturn RSV\n"
+            ),
+            tsrc,
+            count=1,
+        )
+        tsrc_new = re.sub(
+            r"(def getMinRSV\(keygeneration, RSV\):\r?\n)",
+            (
+                r"\1\ttry:\n"
+                r"\t\tif isinstance(keygeneration, bool) or str(keygeneration).strip().lower() == 'false':\n"
+                r"\t\t\treturn RSV\n"
+                r"\t\tkeygeneration = int(keygeneration)\n"
+                r"\texcept Exception:\n"
+                r"\t\treturn RSV\n"
+            ),
+            tsrc_new,
+            count=1,
+        )
+        # Fix upstream duplicate `if keygeneration == 11:` branch -> `12`
+        tsrc_new = tsrc_new.replace(
+            "\tif keygeneration == 11:\n\t\tRSV=12*67108864+1*1048576+0*65796+0*1",
+            "\tif keygeneration == 12:\n\t\tRSV=12*67108864+1*1048576+0*65796+0*1",
+        ).replace(
+            "\tif keygeneration == 11:\r\n\t\tRSV=12*67108864+1*1048576+0*65796+0*1",
+            "\tif keygeneration == 12:\r\n\t\tRSV=12*67108864+1*1048576+0*65796+0*1",
+        )
+        if tsrc_new != tsrc:
+            sq_tools_py.write_text(tsrc_new, encoding="utf-8")
+            print("Patched lib/sq_tools.py getTopRSV/getMinRSV for non-int keygen & FW 19-20+ safety")
+
+
+def _build_synthetic_switch_nsp(
+    nsp_path: Path,
+    keys_map: dict[str, str],
+    title_id_hex: str = "0100000000010000",
+    *,
+    is_patch: bool = False,
+    base_title_id_hex: str | None = None,
+    version: int = 0,
+    master_key_rev: int = 0,
+    with_titlerights: bool = False,
+) -> None:
     """
     Synthesize a minimal, cryptographically valid Switch `.nsp` (PFS0 containing a real
-    AES-XTS-encrypted `Content.META` `.cnmt.nca` and a 64 KiB `Content.PROGRAM` `.nca`)
-    for end-to-end functional smoke-testing of `squirrel -dmul calculate -t xci`.
+    AES-XTS-encrypted `Content.META` `.cnmt.nca` and `Content.PROGRAM` `.nca`, plus optional
+    FW 19.0+ `masterKeyRev` and `.tik`/`.cert` titlerights encryption) for end-to-end
+    functional smoke-testing of `squirrel -dmul calculate -t xci` and `-t cnsp`.
     """
     from Crypto.Cipher import AES
 
@@ -225,17 +400,46 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
         src_kek = AES.new(kek, AES.MODE_ECB).decrypt(src)
         return AES.new(src_kek, AES.MODE_ECB).decrypt(key_seed)
 
+    mk_idx = max(0, master_key_rev - 1) if master_key_rev > 0 else 0
+    master_key = bytes.fromhex(keys_map[f"master_key_{mk_idx:02x}"])
     header_key = bytes.fromhex(keys_map["header_key"])
     kak_app = _derive_kek(
         bytes.fromhex(keys_map["key_area_key_application_source"]),
-        bytes.fromhex(keys_map["master_key_00"]),
+        master_key,
         bytes.fromhex(keys_map["aes_kek_generation_source"]),
         bytes.fromhex(keys_map["aes_key_generation_source"]),
     )
     enc_keyblock = AES.new(kak_app, AES.MODE_ECB).encrypt(bytes(range(64)))
     tid_le = bytes.fromhex(title_id_hex)[::-1]
+    base_tid_le = bytes.fromhex(base_title_id_hex or title_id_hex)[::-1]
 
-    def _make_nca(content_type: int, sec0_payload: bytes, fs_type: int = 0) -> bytes:
+    crypto1 = 2 if master_key_rev >= 3 else master_key_rev
+    crypto2 = master_key_rev if master_key_rev >= 3 else 0
+
+    rights_id_bytes = b"\x00" * 16
+    extra_entries: list[tuple[str, bytes]] = []
+    if with_titlerights:
+        rights_id_hex = f"{title_id_hex.lower()}{'0' * 14}{master_key_rev:02x}"
+        rights_id_bytes = bytes.fromhex(rights_id_hex)
+        titlekek = AES.new(master_key, AES.MODE_ECB).decrypt(bytes.fromhex(keys_map["titlekek_source"]))
+        plain_titlekey = bytes.fromhex("ab" * 16)
+        enc_titlekey = AES.new(titlekek, AES.MODE_ECB).encrypt(plain_titlekey)
+        # Standard Switch 0x2C0 common ticket layout
+        tik = bytearray(0x2C0)
+        tik[0x00:0x04] = struct.pack("<I", 0x00010004)  # RSA-2048 SHA256
+        tik[0x180:0x190] = enc_titlekey
+        tik[0x285] = master_key_rev  # masterKeyRevision
+        tik[0x2A0:0x2B0] = rights_id_bytes
+        extra_entries.append((f"{rights_id_hex}.tik", bytes(tik)))
+        extra_entries.append((f"{rights_id_hex}.cert", b"\x00" * 0x700))
+
+    def _make_nca(
+        content_type: int,
+        sec0_payload: bytes,
+        fs_type: int = 0,
+        *,
+        use_titlerights: bool = False,
+    ) -> bytes:
         aligned_len = ((len(sec0_payload) + 0x1FF) // 0x200) * 0x200
         padded_payload = sec0_payload + b"\x00" * (aligned_len - len(sec0_payload))
         total_size = 0xC00 + len(padded_payload)
@@ -243,13 +447,15 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
         hdr[0x200:0x204] = b"NCA3"
         hdr[0x204] = 0  # isGameCard
         hdr[0x205] = content_type
-        hdr[0x206] = 0  # cryptoType
+        hdr[0x206] = crypto1
         hdr[0x207] = 0  # keyIndex (application)
         hdr[0x208:0x210] = struct.pack("<Q", total_size)
         hdr[0x210:0x218] = tid_le
-        hdr[0x220] = 0  # cryptoType2
+        hdr[0x220] = crypto2
+        if use_titlerights:
+            hdr[0x230:0x240] = rights_id_bytes
         hdr[0x240:0x248] = struct.pack("<II", 0xC00 // 0x200, total_size // 0x200)
-        hdr[0x300:0x340] = enc_keyblock
+        hdr[0x300:0x340] = b"\x00" * 0x40 if use_titlerights else enc_keyblock
         if fs_type:
             hdr[0x403] = fs_type  # 2=PFS0, 3=ROMFS
             hdr[0x404] = 1  # Crypto.NONE
@@ -257,40 +463,60 @@ def _build_synthetic_switch_nsp(nsp_path: Path, keys_map: dict[str, str], title_
             hdr[0x448:0x450] = struct.pack("<Q", len(sec0_payload))
         return _xts_encrypt(header_key, bytes(hdr)) + padded_payload
 
-    prog_nca_id = bytes.fromhex("11" * 16)
+    prog_tag = "44" if is_patch else "11"
+    ctrl_tag = "55" if is_patch else "33"
+    meta_tag = "66" if is_patch else "22"
+
+    prog_nca_id = bytes.fromhex(prog_tag * 16)
     prog_nca_name = prog_nca_id.hex() + ".nca"
-    prog_nca_bytes = _make_nca(content_type=0, sec0_payload=b"VOLUNDR_SWITCH_TEST_DATA" * 3000, fs_type=0)
+    prog_nca_bytes = _make_nca(
+        content_type=0,
+        sec0_payload=(b"VOLUNDR_SWITCH_PATCH_DATA" if is_patch else b"VOLUNDR_SWITCH_TEST_DATA") * 3000,
+        fs_type=0,
+        use_titlerights=with_titlerights,
+    )
 
     # Minimal Content.CONTROL NCA (contentType=2) with zeroed section so get_title() falls back cleanly
-    ctrl_nca_id = bytes.fromhex("33" * 16)
+    ctrl_nca_id = bytes.fromhex(ctrl_tag * 16)
     ctrl_nca_name = ctrl_nca_id.hex() + ".nca"
-    ctrl_nca_bytes = _make_nca(content_type=2, sec0_payload=b"\x00" * 0x1000, fs_type=0)
+    ctrl_nca_bytes = _make_nca(
+        content_type=2,
+        sec0_payload=b"\x00" * 0x1000,
+        fs_type=0,
+        use_titlerights=with_titlerights,
+    )
 
     # Build CNMT referencing prog_nca_bytes + ctrl_nca_bytes
-    cnmt = bytearray(0x30 + 2 * 0x38)
+    ext_hdr_size = 0x10
+    cnmt = bytearray(0x20 + ext_hdr_size + 2 * 0x38 + 0x20)
     cnmt[0x00:0x08] = tid_le
-    cnmt[0x08:0x0C] = struct.pack("<I", 0)  # version 0
-    cnmt[0x0C] = 0x80  # Application
-    cnmt[0x0E:0x10] = struct.pack("<H", 0x10)  # extended header offset
+    cnmt[0x08:0x0C] = struct.pack("<I", version)
+    cnmt[0x0C] = 0x81 if is_patch else 0x80  # Patch vs Application
+    cnmt[0x0E:0x10] = struct.pack("<H", ext_hdr_size)
     cnmt[0x10:0x12] = struct.pack("<H", 2)  # 2 content entries
     cnmt[0x12:0x14] = struct.pack("<H", 0)  # 0 meta entries
+    cnmt[0x20:0x28] = base_tid_le  # applicationId / original_ID
     # Content entry 0: Program
-    cnmt[0x30 + 0x20 : 0x30 + 0x30] = prog_nca_id
-    cnmt[0x30 + 0x30 : 0x30 + 0x36] = len(prog_nca_bytes).to_bytes(6, "little")
-    cnmt[0x30 + 0x36] = 1  # Content.PROGRAM
+    e0 = 0x20 + ext_hdr_size
+    cnmt[e0 + 0x20 : e0 + 0x30] = prog_nca_id
+    cnmt[e0 + 0x30 : e0 + 0x36] = len(prog_nca_bytes).to_bytes(6, "little")
+    cnmt[e0 + 0x36] = 1  # Content.PROGRAM
     # Content entry 1: Control
-    cnmt[0x68 + 0x20 : 0x68 + 0x30] = ctrl_nca_id
-    cnmt[0x68 + 0x30 : 0x68 + 0x36] = len(ctrl_nca_bytes).to_bytes(6, "little")
-    cnmt[0x68 + 0x36] = 3  # Content.CONTROL
+    e1 = e0 + 0x38
+    cnmt[e1 + 0x20 : e1 + 0x30] = ctrl_nca_id
+    cnmt[e1 + 0x30 : e1 + 0x36] = len(ctrl_nca_bytes).to_bytes(6, "little")
+    cnmt[e1 + 0x36] = 3  # Content.CONTROL
 
-    cnmt_pfs0 = _pfs0([(f"Application_{title_id_hex.lower()}.cnmt", bytes(cnmt))])
-    meta_nca_name = ("22" * 16) + ".cnmt.nca"
-    meta_nca_bytes = _make_nca(content_type=1, sec0_payload=cnmt_pfs0, fs_type=2)
+    cnmt_prefix = "Patch" if is_patch else "Application"
+    cnmt_pfs0 = _pfs0([(f"{cnmt_prefix}_{title_id_hex.lower()}.cnmt", bytes(cnmt))])
+    meta_nca_name = (meta_tag * 16) + ".cnmt.nca"
+    meta_nca_bytes = _make_nca(content_type=1, sec0_payload=cnmt_pfs0, fs_type=2, use_titlerights=False)
 
     nsp_bytes = _pfs0([
         (meta_nca_name, meta_nca_bytes),
         (ctrl_nca_name, ctrl_nca_bytes),
         (prog_nca_name, prog_nca_bytes),
+        *extra_entries,
     ])
     nsp_path.write_bytes(nsp_bytes)
 
@@ -487,9 +713,11 @@ def main() -> int:
                 print(proc.stderr[:500], file=sys.stderr)
             raise RuntimeError(f"Built `squirrel --help` failed with exit code {proc.returncode}")
 
-        # Smoke test 2: End-to-end `-dmul calculate -t xci` merge against a real AES-XTS
-        # encrypted synthetic Switch `.nsp` (exercises full import graph, `keys.txt` loading,
-        # `IntEnum.__str__` `Content.META` detection, CNMT parsing, and XCI payload assembly!).
+        # Smoke test 2: End-to-end multi-file `-dmul calculate` merges in BOTH `-t xci` and
+        # `-t cnsp` modes against a synthetic Base `.nsp` + FW 19.0.0 (`masterKeyRev = 0x12`)
+        # titlekey-encrypted Update `.nsp` (`.tik` + `rightsId`). Exercises full import graph,
+        # `keys.txt` loading, `IntEnum.__str__` `Content.META` detection, CNMT parsing,
+        # titlerights removal, `-pv false -kp false` safety, and Linux `xmlfile` cleanup!
         dummy_keys = stage / "ztools" / "keys.txt"
         dummy_keys_map = {
             "header_key": "00" * 16 + "11" * 16,
@@ -500,68 +728,103 @@ def main() -> int:
             "key_area_key_system_source": "66" * 16,
             "titlekek_source": "77" * 16,
             "master_key_00": "88" * 16,
+            "master_key_11": "99" * 16,  # FW 19.0.0 (masterKeyRev = 0x12)
         }
         dummy_keys.write_text(
             "\n".join(f"{k} = {v}" for k, v in dummy_keys_map.items()) + "\n",
             encoding="utf-8",
         )
-        test_tid = "0100000000010000"
-        dummy_nsp = tmp_path / f"SmokeTest [{test_tid}][v0].nsp"
-        _build_synthetic_switch_nsp(dummy_nsp, dummy_keys_map, title_id_hex=test_tid)
+        base_tid = "0100000000010000"
+        upd_tid = "0100000000010800"
+        base_nsp = tmp_path / f"SmokeTest [{base_tid}][v0].nsp"
+        upd_nsp = tmp_path / f"SmokeTest [{upd_tid}][v65536].nsp"
+        _build_synthetic_switch_nsp(base_nsp, dummy_keys_map, title_id_hex=base_tid)
+        _build_synthetic_switch_nsp(
+            upd_nsp,
+            dummy_keys_map,
+            title_id_hex=upd_tid,
+            is_patch=True,
+            base_title_id_hex=base_tid,
+            version=65536,
+            master_key_rev=0x12,
+            with_titlerights=True,
+        )
         dummy_mlist = tmp_path / "smoke_mlist.txt"
-        dummy_mlist.write_text(str(dummy_nsp.resolve()) + "\n", encoding="utf-8")
-        dummy_out = tmp_path / "smoke_out"
-        dummy_out.mkdir()
+        dummy_mlist.write_text(
+            f"{base_nsp.resolve()}\n{upd_nsp.resolve()}\n",
+            encoding="utf-8",
+        )
+        total_in_sz = base_nsp.stat().st_size + upd_nsp.stat().st_size
         try:
-            proc2 = subprocess.run(
-                [
-                    str(stage / "ztools" / "squirrel"),
-                    "-b", "65536",
-                    "-pv", "false",
-                    "-kp", "false",
-                    "--RSVcap", "268435656",
-                    "-fat", "exfat",
-                    "-fx", "files",
-                    "-ND", "true",
-                    "-t", "xci",
-                    "-o", str(dummy_out),
-                    "-tfile", str(dummy_mlist),
-                    "-roma", "true",
-                    "-dmul", "calculate",
-                ],
-                cwd=str(stage),
-                capture_output=True,
-                text=True,
-                timeout=60.0,
-                check=False,
-            )
-            combined = f"{proc2.stdout}\n{proc2.stderr}"
-            print(f"Smoke test (-dmul calculate -t xci) exit code: {proc2.returncode}")
-            if proc2.returncode != 0 or "ModuleNotFoundError" in combined or "ImportError" in combined:
-                print(combined, file=sys.stderr)
-                raise RuntimeError(f"Built `squirrel` failed during `-dmul calculate -t xci` smoke test (rc={proc2.returncode})!")
-            if "keys.txt missing" in combined.lower():
-                print(combined, file=sys.stderr)
-                raise RuntimeError("Built `squirrel` failed to locate `ztools/keys.txt` (keys.txt missing)!")
+            for target_fmt, out_ext in (("xci", ".xci"), ("cnsp", ".nsp")):
+                dummy_out = tmp_path / f"smoke_out_{target_fmt}"
+                dummy_out.mkdir()
+                proc2 = subprocess.run(
+                    [
+                        str(stage / "ztools" / "squirrel"),
+                        "-b", "65536",
+                        "-pv", "false",
+                        "-kp", "false",
+                        "--RSVcap", "268435656",
+                        "-fat", "exfat",
+                        "-fx", "files",
+                        "-ND", "true",
+                        "-t", target_fmt,
+                        "-o", str(dummy_out),
+                        "-tfile", str(dummy_mlist),
+                        "-roma", "true",
+                        "-dmul", "calculate",
+                    ],
+                    cwd=str(stage),
+                    capture_output=True,
+                    text=True,
+                    timeout=60.0,
+                    check=False,
+                )
+                combined = f"{proc2.stdout}\n{proc2.stderr}"
+                print(f"Smoke test (-dmul calculate -t {target_fmt}) exit code: {proc2.returncode}")
+                if (
+                    proc2.returncode != 0
+                    or "ModuleNotFoundError" in combined
+                    or "ImportError" in combined
+                    or "Exception:" in combined
+                    or "Traceback (most recent call last):" in combined
+                ):
+                    print(combined, file=sys.stderr)
+                    raise RuntimeError(
+                        f"Built `squirrel` failed during `-dmul calculate -t {target_fmt}` smoke test "
+                        f"(rc={proc2.returncode})!"
+                    )
+                if "keys.txt missing" in combined.lower():
+                    print(combined, file=sys.stderr)
+                    raise RuntimeError("Built `squirrel` failed to locate `ztools/keys.txt` (keys.txt missing)!")
 
-            xcis = sorted(dummy_out.glob("*.xci"))
-            if not xcis:
-                print(combined, file=sys.stderr)
-                raise RuntimeError("Built `squirrel` produced no `.xci` during end-to-end smoke test!")
-            out_xci = xcis[0]
-            out_sz = out_xci.stat().st_size
-            in_sz = dummy_nsp.stat().st_size
-            print(f"Smoke test produced: `{out_xci.name}` ({out_sz:,} bytes from {in_sz:,}-byte synthetic NSP)")
-            if out_xci.stem.upper().startswith("UNKNOWN") or test_tid not in out_xci.name.upper():
-                print(combined, file=sys.stderr)
-                raise RuntimeError(
-                    f"Built `squirrel` failed to parse Content.META/CNMT (produced `{out_xci.name}` instead of TitleID `{test_tid}`)!"
+                outputs = sorted(dummy_out.glob(f"*{out_ext}"))
+                if not outputs:
+                    leftovers = sorted(p.name for p in dummy_out.iterdir())
+                    print(combined, file=sys.stderr)
+                    raise RuntimeError(
+                        f"Built `squirrel` produced no `{out_ext}` during `-t {target_fmt}` smoke test "
+                        f"(leftovers: {leftovers})!"
+                    )
+                out_file = outputs[0]
+                out_sz = out_file.stat().st_size
+                print(
+                    f"Smoke test (-t {target_fmt}) produced: `{out_file.name}` "
+                    f"({out_sz:,} bytes from {total_in_sz:,}-byte Base+FW19 Update inputs)"
                 )
-            if out_sz < in_sz:
-                print(combined, file=sys.stderr)
-                raise RuntimeError(
-                    f"Built `squirrel` wrote truncated/empty XCI stub ({out_sz:,} bytes < {in_sz:,}-byte input NSP)!"
-                )
+                if out_file.stem.upper().startswith("UNKNOWN") or base_tid not in out_file.name.upper():
+                    print(combined, file=sys.stderr)
+                    raise RuntimeError(
+                        f"Built `squirrel` failed to parse Content.META/CNMT (produced `{out_file.name}` "
+                        f"instead of TitleID `{base_tid}`)!"
+                    )
+                if out_sz < int(total_in_sz * 0.90):
+                    print(combined, file=sys.stderr)
+                    raise RuntimeError(
+                        f"Built `squirrel` wrote truncated `{out_ext}` stub ({out_sz:,} bytes < "
+                        f"{total_in_sz:,}-byte combined Base+Update inputs)!"
+                    )
         finally:
             # NEVER ship dummy keys in the packaged release archive
             dummy_keys.unlink(missing_ok=True)
