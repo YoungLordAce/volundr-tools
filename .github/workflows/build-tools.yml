@@ -262,37 +262,48 @@ jobs:
           PS3_SRC="$(cygpath -m /tmp/ps3dec_src)"
           PS3_BLD="$(cygpath -m /tmp/ps3dec_build)"
           tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
-          # Compile PS3Dec directly with MinGW gcc + static libgomp/libwinpthread + static libtfpsacrypto
-          # (avoids CMake FindOpenMP failing probe links when `-static` is set globally).
+          # Compile PS3Dec with MinGW gcc + OpenMP against static libtfpsacrypto.a.
+          # MSYS2 MinGW-w64 ships libgomp as a DLL only (no libgomp.a), so we bundle
+          # any /mingw64/bin/*.dll dependencies beside PS3Dec.exe with layout="tree"
+          # and verify standalone execution with /mingw64/bin stripped from PATH.
           gcc -O2 -std=c99 -fopenmp \
             "$PS3_SRC/src/PS3Dec.c" \
             -I"$MBED_INS/include" \
             "$MBED_INS/lib/libtfpsacrypto.a" \
-            -static -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lbcrypt \
+            -static-libgcc -Wl,-Bstatic -lpthread -Wl,-Bdynamic -lgomp -lbcrypt \
             -o "$PS3_BLD/PS3Dec.exe"
-          PS3_BIN="$(find /tmp/ps3dec_build -maxdepth 3 -type f -iname 'PS3Dec.exe' | head -n 1)"
-          if [ -z "$PS3_BIN" ]; then
+          PS3_BIN="$PS3_BLD/PS3Dec.exe"
+          if [ ! -f "$PS3_BIN" ]; then
             echo "ERROR: PS3Dec.exe not found" >&2
             exit 1
           fi
           strip "$PS3_BIN"
-          echo "Checking Windows DLL imports (must only use standard Windows system DLLs):"
-          DLLS="$(objdump -p "$PS3_BIN" | grep 'DLL Name:' || true)"
-          echo "$DLLS"
-          if echo "$DLLS" | grep -qiE 'libgomp|libwinpthread|libgcc|libmbed|libtfpsa'; then
-            echo "ERROR: PS3Dec.exe still depends on non-system MinGW/mbedTLS DLLs!" >&2
-            exit 1
-          fi
-          "$PS3_BIN" >/dev/null 2>&1 || true
           stage="/tmp/stage_ps3dec_win"
           rm -rf "$stage" && mkdir -p "$stage"
           cp "$PS3_BIN" "${stage}/PS3Dec.exe"
+          echo "Copying required MinGW runtime DLLs beside PS3Dec.exe:"
+          ldd "$PS3_BIN" | awk '/=> \/mingw64\/bin\// {print $3}' | sort -u | while read -r dll; do
+            echo "  Bundling $(basename "$dll")"
+            cp "$dll" "${stage}/"
+          done
+          ls -la "$stage"
+          echo "Testing standalone execution with /mingw64/bin removed from PATH:"
+          set +e
+          OUT="$(PATH="/c/Windows/System32" "${stage}/PS3Dec.exe" 2>&1)"
+          RC=$?
+          set -e
+          echo "Standalone exit code: ${RC}"
+          echo "$OUT" | head -n 10
+          if [ "$RC" -eq 127 ] || [ "$RC" -eq 53 ] || [ -z "$OUT" ]; then
+            echo "ERROR: PS3Dec.exe failed standalone DLL check (rc=${RC})!" >&2
+            exit 1
+          fi
           cat > "${stage}/UPSTREAM.txt" <<EOF
           Tool: PS3Dec
           Upstream: https://github.com/${PS3_REPO}
           Version/Ref: ${PS3_REF}
           License: Unlicense
-          Notes: Statically linked Windows x64 binary built from unmodified upstream source.
+          Notes: Windows x64 OpenMP binary built from unmodified upstream source with static mbedTLS 4.2.0 and bundled MinGW OpenMP runtime DLL(s).
           EOF
           (cd "$stage" && zip -9 -q -r "${OUT_DIR}/ps3dec-windows-x64.zip" .)
           python - <<PYEOF
@@ -303,7 +314,7 @@ jobs:
               "tool_key": "ps3dec",
               "version": "${PS3_REF}",
               "filename": "ps3dec-windows-x64.zip",
-              "layout": "single_binary",
+              "layout": "tree",
               "binary": "PS3Dec.exe",
               "dest_subdir": "ps3",
               "upstream_repo": "${PS3_REPO}",
