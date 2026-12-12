@@ -224,13 +224,25 @@ def _patch_upstream_nscb_for_py311(ztools_dir: Path) -> None:
             f"Expected to patch IntEnum subclasses in Fs/Type.py & nutFs/Type.py, patched only {patched_enum_files} file(s)"
         )
 
-    # Bump key generation slots in `lib/Keys.py` from 20 -> 32 for Switch FW 20+ support
+    # Bump key generation slots in `lib/Keys.py` from 20 -> 32 for Switch FW 20+ support,
+    # and index `titleKeks` by slot (`[None] * 32`) instead of `.append()` so sparse `prod.keys`
+    # files that omit intermediate master keys never shift indices or raise `IndexError`.
     keys_py = ztools_dir / "lib" / "Keys.py"
     if keys_py.is_file():
         ksrc = keys_py.read_text(encoding="utf-8", errors="replace")
-        if "range(20)" in ksrc:
-            keys_py.write_text(ksrc.replace("range(20)", "range(32)"), encoding="utf-8")
-            print("Patched lib/Keys.py key generation range(20) -> range(32)")
+        ksrc_new = ksrc.replace("range(20)", "range(32)")
+        ksrc_new = ksrc_new.replace(
+            "keyAreaKeys = []",
+            "keyAreaKeys = []\n\ttitleKeks = [None] * 32",
+            1,
+        )
+        ksrc_new = ksrc_new.replace(
+            "titleKeks.append(crypto.decrypt(uhx(keys['titlekek_source'])).hex())",
+            "titleKeks[i] = crypto.decrypt(uhx(keys['titlekek_source'])).hex()",
+        )
+        if ksrc_new != ksrc:
+            keys_py.write_text(ksrc_new, encoding="utf-8")
+            print("Patched lib/Keys.py key generation range(20) -> range(32) and indexed titleKeks[i]")
 
     # Fix Linux `-t cnsp`/`-t nsp` `os.remove(outf)` -> `os.remove(xmlfile)` bug and
     # normalize `vkeypatch` / `keypatch` across Fs/{Nsp,Xci,ChromeNsp,ChromeXci}.py
@@ -727,8 +739,7 @@ def main() -> int:
             "key_area_key_ocean_source": "55" * 16,
             "key_area_key_system_source": "66" * 16,
             "titlekek_source": "77" * 16,
-            "master_key_00": "88" * 16,
-            "master_key_11": "99" * 16,  # FW 19.0.0 (masterKeyRev = 0x12)
+            **{f"master_key_{i:02x}": f"{(0x80 + i):02x}" * 16 for i in range(0x14)},
         }
         dummy_keys.write_text(
             "\n".join(f"{k} = {v}" for k, v in dummy_keys_map.items()) + "\n",

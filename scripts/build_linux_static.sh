@@ -219,7 +219,10 @@ echo "${MBEDTLS_SHA256}  /tmp/mbedtls.tar.bz2" | sha256sum -c -
 tar -xjf /tmp/mbedtls.tar.bz2 -C /tmp/mbedtls_src --strip-components=1
 cmake -B /tmp/mbedtls_build -S /tmp/mbedtls_src \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_INSTALL_PREFIX=/tmp/mbedtls_inst \
+    -DMBEDTLS_FATAL_WARNINGS=OFF \
+    -DGEN_FILES=OFF \
     -DENABLE_PROGRAMS=OFF \
     -DENABLE_TESTING=OFF \
     -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
@@ -236,6 +239,7 @@ tar -xzf /tmp/ps3dec.tar.gz -C /tmp/ps3dec_src --strip-components=1
 
 cmake -B /tmp/ps3dec_build -S /tmp/ps3dec_src \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_PREFIX_PATH=/tmp/mbedtls_inst \
     -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_EXE_LINKER_FLAGS="-static"
